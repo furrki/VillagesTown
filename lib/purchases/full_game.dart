@@ -11,10 +11,19 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/constants/layout_constants.dart';
 import '../data/models/player_character.dart';
+import '../purchase_kit/purchase_kit.dart';
 import 'town_hero.dart';
 
 const fullGameId = 'com.appgea.villages_town.full';
 const _playOwnedKey = 'com.appgea.villages_town.full.play_owned';
+const _checkoutKey = 'com.appgea.villages_town.full.checkout_open';
+
+StoreSignal storeSignal(PurchaseStatus status) => switch (status) {
+  PurchaseStatus.pending => StoreSignal.pending,
+  PurchaseStatus.canceled => StoreSignal.cancelled,
+  PurchaseStatus.purchased || PurchaseStatus.restored => StoreSignal.purchased,
+  PurchaseStatus.error => StoreSignal.failed,
+};
 
 class FullGame extends ChangeNotifier {
   static final instance = FullGame();
@@ -28,12 +37,33 @@ class FullGame extends ChangeNotifier {
   bool busy = false;
   bool pending = false;
   bool restoring = false;
+  bool available = true;
+  bool checkoutOpen = false;
+  bool grantOwed = false;
   String message = '';
   ProductDetails? product;
   Future<void>? _startup;
   StreamSubscription<List<PurchaseDetails>>? _subscription;
   InAppPurchase get _store => InAppPurchase.instance;
   bool get _android => platformIsAndroid;
+  PurchaseFacts get facts => PurchaseFacts(
+    ProductKind.nonConsumable,
+    available: available,
+    checkoutOpen: checkoutOpen || busy,
+    pendingApproval: pending,
+    storeOwned: owned,
+    grantOwed: grantOwed,
+  );
+  PurchaseView get view => PurchaseView.of(facts);
+
+  Future<void> _saveCheckout(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = value
+        ? await prefs.setBool(_checkoutKey, true)
+        : await prefs.remove(_checkoutKey);
+    if (!saved) throw StateError('Checkout record could not be saved');
+    checkoutOpen = value;
+  }
 
   @visibleForTesting
   bool get platformIsAndroid => defaultTargetPlatform == TargetPlatform.android;
@@ -65,6 +95,9 @@ class FullGame extends ChangeNotifier {
   Future<void> _connect() async {
     if (!supported) return;
     try {
+      checkoutOpen =
+          (await SharedPreferences.getInstance()).getBool(_checkoutKey) ??
+          false;
       if (!_android && !await SKRequestMaker.supportsStoreKit2()) {
         _legacy = LegacyStore(fullGameId, legacyOwned, legacyStatus);
         await _legacy!.start();
@@ -102,10 +135,17 @@ class FullGame extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    if (_android) {
-      await _checkPlayOwnership();
-    } else {
-      owned = await storeKit2Owned();
+    try {
+      if (_android) {
+        await _checkPlayOwnership();
+      } else {
+        owned = await storeKit2Owned();
+      }
+      available = true;
+      if (owned && checkoutOpen) await _saveCheckout(false);
+    } catch (_) {
+      available = false;
+      rethrow;
     }
     notifyListeners();
     final response = await _store.queryProductDetails({fullGameId});
@@ -120,6 +160,9 @@ class FullGame extends ChangeNotifier {
   @visibleForTesting
   void legacyOwned(bool value) {
     owned = value;
+    if (value && checkoutOpen) {
+      unawaited(_saveCheckout(false).catchError((_) {}));
+    }
     _status('', pending: value ? false : null);
   }
 
@@ -140,16 +183,11 @@ class FullGame extends ChangeNotifier {
   }
 
   Future<void> _cachePlayOwnership(bool value) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      if (value) {
-        await prefs.setBool(_playOwnedKey, true);
-      } else {
-        await prefs.remove(_playOwnedKey);
-      }
-    } catch (_) {
-      return;
-    }
+    final prefs = await SharedPreferences.getInstance();
+    final saved = value
+        ? await prefs.setBool(_playOwnedKey, true)
+        : await prefs.remove(_playOwnedKey);
+    if (!saved) throw StateError('Ownership could not be saved');
   }
 
   Future<void> _checkPlayOwnership() async {
@@ -161,10 +199,12 @@ class FullGame extends ChangeNotifier {
       rethrow;
     }
     final purchases = past.where(
-      (p) => p.productID == fullGameId && p.status == PurchaseStatus.purchased,
+      (p) =>
+          p.productID == fullGameId &&
+          storeSignal(p.status) == StoreSignal.purchased,
     );
+    await _cachePlayOwnership(purchases.isNotEmpty);
     owned = purchases.isNotEmpty;
-    await _cachePlayOwnership(owned);
     for (final p in purchases) {
       if (p.pendingCompletePurchase) await completeStorePurchase(p);
     }
@@ -180,18 +220,24 @@ class FullGame extends ChangeNotifier {
   @visibleForTesting
   Future<void> handleUpdates(List<PurchaseDetails> updates) async {
     for (final p in updates.where((p) => p.productID == fullGameId)) {
-      switch (p.status) {
-        case PurchaseStatus.pending:
+      final signal = storeSignal(p.status);
+      switch (signal) {
+        case StoreSignal.pending:
           _status('Waiting for store approval.', pending: true);
-        case PurchaseStatus.canceled:
+        case StoreSignal.cancelled:
+          if (checkoutOpen) await _saveCheckout(false);
           _status('', pending: false);
-        case PurchaseStatus.error:
+        case StoreSignal.failed:
+        case StoreSignal.storeUnreachable:
+        case StoreSignal.notAllowed:
+          if (checkoutOpen) await _saveCheckout(false);
           _status('Purchase failed. You can try again.', pending: false);
-        case PurchaseStatus.purchased:
-        case PurchaseStatus.restored:
+        case StoreSignal.purchased:
+        case StoreSignal.alreadyOwned:
           try {
             if (!_android) {
               if (!await storeKit2Owned()) {
+                grantOwed = true;
                 _status(
                   'The App Store could not confirm this purchase.',
                   pending: false,
@@ -199,11 +245,20 @@ class FullGame extends ChangeNotifier {
                 continue;
               }
             }
-            owned = true;
-            _status('', pending: false);
             if (_android) await _cachePlayOwnership(true);
+            owned = true;
+            grantOwed = false;
+            final outcome = CheckoutOutcome.of(signal, owned);
+            _status(
+              outcome == CheckoutOutcome.bought
+                  ? ''
+                  : 'The store could not finish confirming your purchase.',
+              pending: false,
+            );
+            if (checkoutOpen) await _saveCheckout(false);
             if (p.pendingCompletePurchase) await completeStorePurchase(p);
           } catch (_) {
+            grantOwed = true;
             _status(
               'The store could not finish confirming your purchase.',
               pending: false,
@@ -214,10 +269,16 @@ class FullGame extends ChangeNotifier {
   }
 
   Future<void> buy() async {
-    if (busy || pending || restoring) return;
+    if (busy || pending || restoring || checkoutOpen || !available) return;
     _status('Contacting the store…', waiting: true);
     try {
       await start();
+      if (checkoutOpen || !available) {
+        _status(
+          'The store could not confirm your purchase. Try Restore purchase.',
+        );
+        return;
+      }
       if (product == null) {
         await refresh();
         _status(product == null ? 'The store could not load the price.' : '');
@@ -227,6 +288,7 @@ class FullGame extends ChangeNotifier {
         _status('');
         return;
       }
+      await _saveCheckout(true);
       if (_legacy != null) {
         await _legacy!.buy();
         return;
@@ -236,6 +298,7 @@ class FullGame extends ChangeNotifier {
           !await _store.buyNonConsumable(
             purchaseParam: PurchaseParam(productDetails: offer),
           )) {
+        await _saveCheckout(false);
         _status('The store could not start the purchase. Try again.');
       }
     } catch (_) {
@@ -257,9 +320,18 @@ class FullGame extends ChangeNotifier {
         await storeRestore();
         owned = await storeKit2Owned();
       }
+      final verdict = RestoreVerdict.of(
+        RestoreFacts(
+          owned ? RestoreOutcome.restored : RestoreOutcome.empty,
+          productsFound: owned,
+          paymentTracked: pending || checkoutOpen,
+          grantsOwed: grantOwed,
+        ),
+      );
       if (owned) {
+        if (checkoutOpen) await _saveCheckout(false);
         _status('', pending: false);
-      } else if (pending) {
+      } else if (verdict.outcome == RestoreOutcome.pending) {
         _status('Waiting for store approval.');
       } else {
         _status('No full-game purchase found for this store account.');
@@ -427,7 +499,8 @@ class _FullGameSheetState extends State<_FullGameSheet> {
                     )
                   else ...[
                     FilledButton(
-                      onPressed: store.busy || store.pending || store.restoring
+                      onPressed:
+                          store.view != PurchaseView.canBuy || store.restoring
                           ? null
                           : _buy,
                       child: Text(

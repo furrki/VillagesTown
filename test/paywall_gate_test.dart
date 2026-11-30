@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:villages_town/data/models/player_character.dart';
 import 'package:villages_town/purchases/full_game.dart';
 import 'package:villages_town/purchases/legacy_store.dart';
+import 'package:villages_town/purchase_kit/purchase_kit.dart';
 
 class TestStore extends FullGame {
   @override
@@ -65,6 +66,18 @@ SKPaymentTransactionWrapper tx(SKPaymentTransactionStateWrapper state) =>
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('store signals drive the shared purchase view', () async {
+    final store = FakeStore();
+    expect(store.view, PurchaseView.canBuy);
+    await store.handleUpdates([playPurchase(PurchaseStatus.pending)]);
+    expect(store.view, PurchaseView.awaitingApproval);
+    await store.handleUpdates([playPurchase(PurchaseStatus.canceled)]);
+    expect(store.view, PurchaseView.canBuy);
+    store.sk2 = () async => false;
+    await store.handleUpdates([playPurchase(PurchaseStatus.purchased)]);
+    expect(store.view, PurchaseView.delivering);
+  });
 
   test(
     'pending approval blocks Buy, keeps Restore, clears on purchase',
