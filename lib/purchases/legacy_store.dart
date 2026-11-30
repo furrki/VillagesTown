@@ -15,11 +15,13 @@ class LegacyStore implements SKTransactionObserverWrapper {
     Future<void> Function(SKPaymentTransactionWrapper)? finish,
     Future<void> Function()? restoreTransactions,
     Future<bool> Function(String)? saveReceipt,
+    this.onFailure,
   }) : _receipt = receipt ?? SKReceiptManager.retrieveReceiptData,
        _finish = finish,
        _restoreTransactions = restoreTransactions,
        _saveReceipt = saveReceipt;
   final Future<bool> Function(String)? _saveReceipt;
+  final Future<void> Function()? onFailure;
   final String id;
   final void Function(bool) onOwned;
   final void Function(String, {bool waiting, bool pending}) onStatus;
@@ -109,6 +111,7 @@ class LegacyStore implements SKTransactionObserverWrapper {
             onOwned(true);
             await _finishTransaction(tx);
           case SKPaymentTransactionStateWrapper.failed:
+            await onFailure?.call();
             onStatus('Purchase did not complete. You can try again.');
             await _finishTransaction(tx);
           case SKPaymentTransactionStateWrapper.deferred:
