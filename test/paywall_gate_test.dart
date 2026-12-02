@@ -132,7 +132,7 @@ void main() {
   );
 
   test(
-    'a user can resume the same checkout after an empty StoreKit restore',
+    'empty restore keeps the guard until the buyer confirms the attempt ended',
     () async {
       final offer = ProductDetails(
         id: fullGameId,
@@ -147,18 +147,22 @@ void main() {
       final resumed = FakeStore()..product = offer;
       await resumed.loadCheckout();
       await resumed.restore();
-      expect(resumed.view, PurchaseView.canBuy);
+      expect(resumed.view, PurchaseView.busy);
+      await resumed.confirmCheckoutEnded('older');
+      expect(resumed.checkoutOpen, isTrue);
+      await resumed.confirmCheckoutEnded(first.launches.single);
       resumed.launchResult = StoreSignal.pending;
       await resumed.buy();
-      expect(resumed.launches.single, first.launches.single);
+      await resumed.restore();
+      expect(resumed.view, PurchaseView.awaitingApproval);
       final waiting = FakeStore()..product = offer;
       await waiting.loadCheckout();
-      expect(waiting.view, PurchaseView.awaitingApproval);
       await waiting.restore();
-      expect(waiting.checkoutOpen, isTrue);
-      expect(waiting.view, PurchaseView.canBuy);
       await waiting.buy();
-      expect(waiting.launches.single, first.launches.single);
+      expect(waiting.launches, isEmpty);
+      expect(waiting.view, PurchaseView.awaitingApproval);
+      await waiting.confirmCheckoutEnded(resumed.launches.single);
+      expect(waiting.view, PurchaseView.canBuy);
     },
   );
 
