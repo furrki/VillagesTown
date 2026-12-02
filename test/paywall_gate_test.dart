@@ -26,6 +26,16 @@ class FakeStore extends FullGame {
   FakeStore({this.android = false});
   final bool android;
   int restores = 0;
+  final launches = <String>[];
+  @override
+  Future<StoreSignal?> launchPurchase(
+    ProductDetails offer,
+    String attempt,
+  ) async {
+    launches.add(attempt);
+    return null;
+  }
+
   Future<void>? gate;
   Future<bool> Function() sk2 = () async => false;
   Future<List<PurchaseDetails>> Function() play = () async => [];
@@ -66,6 +76,66 @@ SKPaymentTransactionWrapper tx(SKPaymentTransactionStateWrapper state) =>
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test(
+    'a relaunched checkout ignores a previous transaction failure',
+    () async {
+      final offer = ProductDetails(
+        id: fullGameId,
+        title: 'Full game',
+        description: '',
+        price: '1',
+        rawPrice: 1,
+        currencyCode: 'USD',
+      );
+      final first = FakeStore()..product = offer;
+      await first.buy();
+      final old = first.launches.single;
+      await first.legacyFailure(old);
+      await first.buy();
+      final current = first.launches.last;
+      expect(current, isNot(old));
+
+      final resumed = FakeStore()..product = offer;
+      await resumed.loadCheckout();
+      await resumed.buy();
+      expect(resumed.launches, isEmpty);
+      final observer = LegacyStore(
+        fullGameId,
+        resumed.legacyOwned,
+        resumed.legacyStatus,
+        onFailure: resumed.legacyFailure,
+        finish: (_) async {},
+      );
+      Future<void> fail(String id) => observer.handleTransactions([
+        SKPaymentTransactionWrapper(
+          payment: SKPaymentWrapper(
+            productIdentifier: fullGameId,
+            applicationUsername: id,
+          ),
+          transactionState: SKPaymentTransactionStateWrapper.failed,
+        ),
+      ]);
+      await fail(old);
+      await resumed.handleUpdates([playPurchase(PurchaseStatus.canceled)]);
+      await resumed.loadCheckout();
+      expect(resumed.view, PurchaseView.busy);
+      await fail(current);
+      await resumed.loadCheckout();
+      expect(resumed.view, PurchaseView.canBuy);
+    },
+  );
+
+  test('restore retries delivery until the store confirms the grant', () async {
+    final store = FakeStore();
+    await store.handleUpdates([playPurchase(PurchaseStatus.purchased)]);
+    await store.restore();
+    expect(store.message, contains('confirming'));
+    expect(store.view, PurchaseView.delivering);
+    store.sk2 = () async => true;
+    await store.restore();
+    expect(store.view, PurchaseView.owned);
+  });
 
   test('store signals drive the shared purchase view', () async {
     final store = FakeStore();

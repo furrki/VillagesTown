@@ -16,12 +16,16 @@ class LegacyStore implements SKTransactionObserverWrapper {
     Future<void> Function()? restoreTransactions,
     Future<bool> Function(String)? saveReceipt,
     this.onFailure,
+    this.onGrantOwed,
+    this.acceptsAttempt,
   }) : _receipt = receipt ?? SKReceiptManager.retrieveReceiptData,
        _finish = finish,
        _restoreTransactions = restoreTransactions,
        _saveReceipt = saveReceipt;
   final Future<bool> Function(String)? _saveReceipt;
-  final Future<void> Function()? onFailure;
+  final Future<void> Function(String?)? onFailure;
+  final bool Function(String?)? acceptsAttempt;
+  final void Function()? onGrantOwed;
   final String id;
   final void Function(bool) onOwned;
   final void Function(String, {bool waiting, bool pending}) onStatus;
@@ -58,8 +62,9 @@ class LegacyStore implements SKTransactionObserverWrapper {
         : AppStoreProductDetails.fromSKProduct(product);
   }
 
-  Future<void> buy() =>
-      queue.addPayment(SKPaymentWrapper(productIdentifier: id));
+  Future<void> buy(String attempt) => queue.addPayment(
+    SKPaymentWrapper(productIdentifier: id, applicationUsername: attempt),
+  );
 
   Future<void> restore() async {
     _found = false;
@@ -73,8 +78,9 @@ class LegacyStore implements SKTransactionObserverWrapper {
     }
     if (!_found && _confirmFailed) throw ConfirmationFailed();
     if (!_found) {
+      final prefs = await SharedPreferences.getInstance();
+      if (!await prefs.remove(id)) throw ConfirmationFailed();
       onOwned(false);
-      await (await SharedPreferences.getInstance()).remove(id);
     }
   }
 
@@ -111,12 +117,15 @@ class LegacyStore implements SKTransactionObserverWrapper {
             onOwned(true);
             await _finishTransaction(tx);
           case SKPaymentTransactionStateWrapper.failed:
-            await onFailure?.call();
-            onStatus('Purchase did not complete. You can try again.');
+            await onFailure?.call(tx.payment.applicationUsername);
             await _finishTransaction(tx);
           case SKPaymentTransactionStateWrapper.deferred:
+            if (acceptsAttempt?.call(tx.payment.applicationUsername) == false)
+              continue;
             onStatus('Waiting for store approval.', pending: true);
           case SKPaymentTransactionStateWrapper.purchasing:
+            if (acceptsAttempt?.call(tx.payment.applicationUsername) == false)
+              continue;
             onStatus('Waiting for store approval.', waiting: true);
           default:
             break;
@@ -128,6 +137,7 @@ class LegacyStore implements SKTransactionObserverWrapper {
                 tx.transactionState ==
                     SKPaymentTransactionStateWrapper.restored)) {
           _confirmFailed = true;
+          onGrantOwed?.call();
         }
         onStatus('The store could not finish confirming your purchase.');
       }
