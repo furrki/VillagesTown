@@ -132,7 +132,7 @@ void main() {
   );
 
   test(
-    'empty restore unlocks an abandoned launch and preserves approval after relaunch',
+    'a user can resume the same checkout after an empty StoreKit restore',
     () async {
       final offer = ProductDetails(
         id: fullGameId,
@@ -150,11 +150,15 @@ void main() {
       expect(resumed.view, PurchaseView.canBuy);
       resumed.launchResult = StoreSignal.pending;
       await resumed.buy();
-      final waiting = FakeStore();
+      expect(resumed.launches.single, first.launches.single);
+      final waiting = FakeStore()..product = offer;
       await waiting.loadCheckout();
-      await waiting.restore();
       expect(waiting.view, PurchaseView.awaitingApproval);
-      expect(waiting.message, contains('approval'));
+      await waiting.restore();
+      expect(waiting.checkoutOpen, isTrue);
+      expect(waiting.view, PurchaseView.canBuy);
+      await waiting.buy();
+      expect(waiting.launches.single, first.launches.single);
     },
   );
 

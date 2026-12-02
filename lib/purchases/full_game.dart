@@ -41,6 +41,10 @@ class FullGame extends ChangeNotifier {
   bool restoring = false;
   bool available = true;
   String? _attempt;
+  String? _recoveredAttempt;
+  bool _resumeAvailable = false;
+  bool get _waitingForCheckout =>
+      (checkoutOpen || pending) && !_resumeAvailable;
   bool _launching = false;
   bool get checkoutOpen => _attempt != null;
   bool grantOwed = false;
@@ -53,8 +57,8 @@ class FullGame extends ChangeNotifier {
   PurchaseFacts get facts => PurchaseFacts(
     ProductKind.nonConsumable,
     available: available,
-    checkoutOpen: checkoutOpen || busy,
-    pendingApproval: pending,
+    checkoutOpen: (checkoutOpen && !_resumeAvailable) || busy,
+    pendingApproval: pending && !_resumeAvailable,
     storeOwned: owned,
     grantOwed: grantOwed,
   );
@@ -69,6 +73,8 @@ class FullGame extends ChangeNotifier {
         : record == true
         ? ''
         : null;
+    _recoveredAttempt = _attempt;
+    _resumeAvailable = false;
   }
 
   Future<void> _saveCheckout(String? attempt, {bool approval = false}) async {
@@ -84,6 +90,19 @@ class FullGame extends ChangeNotifier {
       throw StateError('Checkout record could not be saved');
     }
     _attempt = attempt;
+    if (attempt == null) {
+      _recoveredAttempt = null;
+      _resumeAvailable = false;
+    }
+  }
+
+  Future<void> _awaitApproval() async {
+    try {
+      if (_attempt != null) await _saveCheckout(_attempt, approval: true);
+    } catch (error) {
+      debugPrint('Could not save pending purchase approval: $error');
+    }
+    _status('Waiting for store approval.', pending: true);
   }
 
   @visibleForTesting
@@ -314,8 +333,7 @@ class FullGame extends ChangeNotifier {
       }
       switch (CheckoutOutcome.of(signal, owned)) {
         case CheckoutOutcome.pending:
-          if (_attempt != null) await _saveCheckout(_attempt, approval: true);
-          _status('Waiting for store approval.', pending: true);
+          await _awaitApproval();
         case CheckoutOutcome.cancelled:
           await _clearCheckoutSafely();
           _status('', pending: false);
@@ -377,14 +395,14 @@ class FullGame extends ChangeNotifier {
   }
 
   Future<void> buy() async {
-    if (_launching || busy || pending || restoring || checkoutOpen || grantOwed)
+    if (_launching || busy || restoring || _waitingForCheckout || grantOwed)
       return;
     _launching = true;
     _status('Contacting the store…', waiting: true);
     try {
       await start();
       if (!available) await refresh();
-      if (checkoutOpen || pending || grantOwed || !available) {
+      if (_waitingForCheckout || grantOwed || !available) {
         _status(
           'The store could not confirm your purchase. Try Restore purchase.',
         );
@@ -399,14 +417,17 @@ class FullGame extends ChangeNotifier {
         _status('');
         return;
       }
-      final attempt = const Uuid().v4();
-      await _saveCheckout(attempt);
+      final attempt = _resumeAvailable && _attempt!.isNotEmpty
+          ? _attempt!
+          : const Uuid().v4();
+      _resumeAvailable = false;
+      _recoveredAttempt = null;
+      await _saveCheckout(attempt, approval: pending);
       final signal = await launchPurchase(product!, attempt);
       if (_attempt != attempt || signal == null) return;
       switch (CheckoutOutcome.of(signal, owned)) {
         case CheckoutOutcome.pending:
-          if (_attempt != null) await _saveCheckout(_attempt, approval: true);
-          _status('Waiting for store approval.', pending: true);
+          await _awaitApproval();
         case CheckoutOutcome.cancelled:
         case CheckoutOutcome.failed:
           await _clearCheckoutSafely();
@@ -479,10 +500,19 @@ class FullGame extends ChangeNotifier {
       } else {
         await storeRestore();
         owned = await storeKit2Owned();
-        if (checkoutOpen && !owned && await storeHasUnfinishedPayment())
-          grantOwed = true;
+        if (checkoutOpen && !owned) {
+          if (await storeHasUnfinishedPayment()) {
+            grantOwed = true;
+          } else if (_attempt == _recoveredAttempt && !grantOwed) {
+            _resumeAvailable = true;
+          }
+        }
       }
-      if (checkoutOpen && !pending && !grantOwed) await _clearCheckoutSafely();
+      if ((_android || _legacy != null) &&
+          checkoutOpen &&
+          !pending &&
+          !grantOwed)
+        await _clearCheckoutSafely();
       if (owned) grantOwed = false;
       available = true;
       final verdict = RestoreVerdict.of(
@@ -498,7 +528,11 @@ class FullGame extends ChangeNotifier {
           await _clearCheckoutSafely();
           _status('', pending: false);
         case RestoreOutcome.pending:
-          _status('Waiting for store approval.');
+          _status(
+            _resumeAvailable
+                ? 'If the previous purchase was cancelled or declined, you can try again.'
+                : 'Waiting for store approval.',
+          );
         case RestoreOutcome.failed:
           _status('The store could not finish confirming your purchase.');
         case RestoreOutcome.empty:
