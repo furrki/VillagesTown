@@ -27,13 +27,16 @@ class FakeStore extends FullGame {
   final bool android;
   int restores = 0;
   final launches = <String>[];
+  StoreSignal? launchResult;
+  @override
+  Future<bool> storeHasUnfinishedPayment() async => false;
   @override
   Future<StoreSignal?> launchPurchase(
     ProductDetails offer,
     String attempt,
   ) async {
     launches.add(attempt);
-    return null;
+    return launchResult;
   }
 
   Future<void>? gate;
@@ -91,7 +94,7 @@ void main() {
       final first = FakeStore()..product = offer;
       await first.buy();
       final old = first.launches.single;
-      await first.legacyFailure(old);
+      await first.legacyFailure(old, StoreSignal.failed);
       await first.buy();
       final current = first.launches.last;
       expect(current, isNot(old));
@@ -113,6 +116,7 @@ void main() {
             productIdentifier: fullGameId,
             applicationUsername: id,
           ),
+          error: const SKError(code: 2, domain: "SKErrorDomain", userInfo: {}),
           transactionState: SKPaymentTransactionStateWrapper.failed,
         ),
       ]);
@@ -121,8 +125,36 @@ void main() {
       await resumed.loadCheckout();
       expect(resumed.view, PurchaseView.busy);
       await fail(current);
+      expect(resumed.message, isEmpty);
       await resumed.loadCheckout();
       expect(resumed.view, PurchaseView.canBuy);
+    },
+  );
+
+  test(
+    'empty restore unlocks an abandoned launch and preserves approval after relaunch',
+    () async {
+      final offer = ProductDetails(
+        id: fullGameId,
+        title: 'Full game',
+        description: '',
+        price: '1',
+        rawPrice: 1,
+        currencyCode: 'USD',
+      );
+      final first = FakeStore()..product = offer;
+      await first.buy();
+      final resumed = FakeStore()..product = offer;
+      await resumed.loadCheckout();
+      await resumed.restore();
+      expect(resumed.view, PurchaseView.canBuy);
+      resumed.launchResult = StoreSignal.pending;
+      await resumed.buy();
+      final waiting = FakeStore();
+      await waiting.loadCheckout();
+      await waiting.restore();
+      expect(waiting.view, PurchaseView.awaitingApproval);
+      expect(waiting.message, contains('approval'));
     },
   );
 

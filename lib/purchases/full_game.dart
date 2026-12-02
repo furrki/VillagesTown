@@ -63,18 +63,22 @@ class FullGame extends ChangeNotifier {
   @visibleForTesting
   Future<void> loadCheckout() async {
     final record = (await SharedPreferences.getInstance()).get(_checkoutKey);
+    pending = record is String && record.startsWith('pending:');
     _attempt = record is String
-        ? record
+        ? record.replaceFirst(RegExp(r'^pending:'), '')
         : record == true
         ? ''
         : null;
   }
 
-  Future<void> _saveCheckout(String? attempt) async {
+  Future<void> _saveCheckout(String? attempt, {bool approval = false}) async {
     final prefs = await SharedPreferences.getInstance();
     final saved = attempt == null
         ? await prefs.remove(_checkoutKey)
-        : await prefs.setString(_checkoutKey, attempt);
+        : await prefs.setString(
+            _checkoutKey,
+            approval ? 'pending:$attempt' : attempt,
+          );
     if (!saved) {
       await prefs.reload();
       throw StateError('Checkout record could not be saved');
@@ -89,6 +93,12 @@ class FullGame extends ChangeNotifier {
   Future<bool> storeKit2Owned() async =>
       (await SK2Transaction.currentEntitlements()).any(
         (p) => p.productId == fullGameId,
+      );
+
+  @visibleForTesting
+  Future<bool> storeHasUnfinishedPayment() async =>
+      (await SK2Transaction.unfinishedTransactions()).any(
+        (tx) => tx.productId == fullGameId,
       );
 
   @visibleForTesting
@@ -203,10 +213,15 @@ class FullGame extends ChangeNotifier {
   }) => _status(text, waiting: waiting, pending: pending);
 
   @visibleForTesting
-  Future<void> legacyFailure(String? attempt) async {
+  Future<void> legacyFailure(String? attempt, StoreSignal signal) async {
     if (checkoutOpen && _attempt != (attempt ?? '')) return;
     await _clearCheckoutSafely();
-    _status('Purchase did not complete. You can try again.', pending: false);
+    _status(
+      CheckoutOutcome.of(signal, false) == CheckoutOutcome.cancelled
+          ? ''
+          : 'Purchase did not complete. You can try again.',
+      pending: false,
+    );
   }
 
   Future<void> _clearCheckoutSafely() async {
@@ -237,7 +252,7 @@ class FullGame extends ChangeNotifier {
     }
   }
 
-  Future<void> _checkPlayOwnership() async {
+  Future<void> _checkPlayOwnership({bool reconcilePending = false}) async {
     final List<PurchaseDetails> past;
     try {
       past = await playPurchases();
@@ -250,11 +265,13 @@ class FullGame extends ChangeNotifier {
           p.productID == fullGameId &&
           storeSignal(p.status) == StoreSignal.purchased,
     );
-    pending = past.any(
-      (p) =>
-          p.productID == fullGameId &&
-          storeSignal(p.status) == StoreSignal.pending,
-    );
+    pending =
+        (pending && !reconcilePending) ||
+        past.any(
+          (p) =>
+              p.productID == fullGameId &&
+              storeSignal(p.status) == StoreSignal.pending,
+        );
     try {
       await _cachePlayOwnership(purchases.isNotEmpty);
     } catch (_) {
@@ -297,6 +314,7 @@ class FullGame extends ChangeNotifier {
       }
       switch (CheckoutOutcome.of(signal, owned)) {
         case CheckoutOutcome.pending:
+          if (_attempt != null) await _saveCheckout(_attempt, approval: true);
           _status('Waiting for store approval.', pending: true);
         case CheckoutOutcome.cancelled:
           await _clearCheckoutSafely();
@@ -324,7 +342,7 @@ class FullGame extends ChangeNotifier {
             if (_android) {
               if (checkoutOpen &&
                   (p is! GooglePlayPurchaseDetails ||
-                      p.billingClientPurchase.obfuscatedAccountId !=
+                      (p.billingClientPurchase.obfuscatedAccountId ?? '') !=
                           _attempt)) {
                 await _checkPlayOwnership();
                 if (owned) {
@@ -387,6 +405,7 @@ class FullGame extends ChangeNotifier {
       if (_attempt != attempt || signal == null) return;
       switch (CheckoutOutcome.of(signal, owned)) {
         case CheckoutOutcome.pending:
+          if (_attempt != null) await _saveCheckout(_attempt, approval: true);
           _status('Waiting for store approval.', pending: true);
         case CheckoutOutcome.cancelled:
         case CheckoutOutcome.failed:
@@ -398,8 +417,13 @@ class FullGame extends ChangeNotifier {
             pending: false,
           );
         case CheckoutOutcome.bought:
+          break;
         case CheckoutOutcome.paidNotDelivered:
-          break; // The transaction stream verifies and delivers the purchase.
+          grantOwed = true;
+          _status(
+            'The App Store could not confirm this purchase.',
+            pending: false,
+          );
       }
     } catch (_) {
       _status(
@@ -435,7 +459,8 @@ class FullGame extends ChangeNotifier {
     return switch (result) {
       SK2ProductPurchaseResult.pending => StoreSignal.pending,
       SK2ProductPurchaseResult.userCancelled => StoreSignal.cancelled,
-      _ => StoreSignal.purchased,
+      SK2ProductPurchaseResult.success => null,
+      SK2ProductPurchaseResult.unverified => StoreSignal.purchased,
     };
   }
 
@@ -446,14 +471,18 @@ class FullGame extends ChangeNotifier {
     try {
       await start();
       if (_android) {
-        await _checkPlayOwnership();
-        if (!pending && !grantOwed) await _clearCheckoutSafely();
+        await _checkPlayOwnership(reconcilePending: true);
       } else if (_legacy != null) {
         await _legacy!.restore();
+        if (checkoutOpen && !owned)
+          pending = await _legacy!.hasPendingPayment();
       } else {
         await storeRestore();
         owned = await storeKit2Owned();
+        if (checkoutOpen && !owned && await storeHasUnfinishedPayment())
+          grantOwed = true;
       }
+      if (checkoutOpen && !pending && !grantOwed) await _clearCheckoutSafely();
       if (owned) grantOwed = false;
       available = true;
       final verdict = RestoreVerdict.of(

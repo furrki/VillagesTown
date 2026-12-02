@@ -4,6 +4,8 @@ import 'package:in_app_purchase_storekit/in_app_purchase_storekit.dart';
 import 'package:in_app_purchase_storekit/store_kit_wrappers.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../purchase_kit/purchase_kit.dart';
+
 class ConfirmationFailed implements Exception {}
 
 class LegacyStore implements SKTransactionObserverWrapper {
@@ -23,7 +25,7 @@ class LegacyStore implements SKTransactionObserverWrapper {
        _restoreTransactions = restoreTransactions,
        _saveReceipt = saveReceipt;
   final Future<bool> Function(String)? _saveReceipt;
-  final Future<void> Function(String?)? onFailure;
+  final Future<void> Function(String?, StoreSignal)? onFailure;
   final bool Function(String?)? acceptsAttempt;
   final void Function()? onGrantOwed;
   final String id;
@@ -64,6 +66,13 @@ class LegacyStore implements SKTransactionObserverWrapper {
 
   Future<void> buy(String attempt) => queue.addPayment(
     SKPaymentWrapper(productIdentifier: id, applicationUsername: attempt),
+  );
+
+  Future<bool> hasPendingPayment() async => (await queue.transactions()).any(
+    (tx) =>
+        tx.payment.productIdentifier == id &&
+        (tx.transactionState == SKPaymentTransactionStateWrapper.purchasing ||
+            tx.transactionState == SKPaymentTransactionStateWrapper.deferred),
   );
 
   Future<void> restore() async {
@@ -117,7 +126,13 @@ class LegacyStore implements SKTransactionObserverWrapper {
             onOwned(true);
             await _finishTransaction(tx);
           case SKPaymentTransactionStateWrapper.failed:
-            await onFailure?.call(tx.payment.applicationUsername);
+            final code = tx.error?.code;
+            await onFailure?.call(
+              tx.payment.applicationUsername,
+              code == 2 || code == 15
+                  ? StoreSignal.cancelled
+                  : StoreSignal.failed,
+            );
             await _finishTransaction(tx);
           case SKPaymentTransactionStateWrapper.deferred:
             if (acceptsAttempt?.call(tx.payment.applicationUsername) == false)
