@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../data/models/achievement.dart';
 import '../../data/models/game_record.dart';
 import '../../data/models/nationality.dart';

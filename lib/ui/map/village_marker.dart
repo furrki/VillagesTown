@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../data/models/village.dart';
 import '../theme/app_theme.dart';
 import '../components/owner_flag_view.dart';

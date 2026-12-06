@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../data/models/character_origin.dart';
 import '../../data/models/nationality.dart';
 import '../components/countryball_avatar.dart';

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Resource types in the game.
 /// Kept compatible with existing Resource enum during migration.

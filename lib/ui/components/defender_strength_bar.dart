@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Stacked bar showing garrison vs army strength.
 class DefenderStrengthBar extends StatelessWidget {

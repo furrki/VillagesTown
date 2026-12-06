@@ -1,5 +1,5 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../core/constants/layout_constants.dart';
 import 'game_view_desktop.dart';
 import 'game_view_rts.dart';
