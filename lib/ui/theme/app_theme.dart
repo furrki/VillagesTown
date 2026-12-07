@@ -1,8 +1,16 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 class AppTheme {
+  static bool get _isApple =>
+      defaultTargetPlatform == TargetPlatform.iOS ||
+      defaultTargetPlatform == TargetPlatform.macOS;
+
   static ThemeData get dark => ThemeData(
         brightness: Brightness.dark,
+        splashFactory: _isApple ? NoSplash.splashFactory : null,
+        splashColor: _isApple ? Colors.transparent : null,
+        highlightColor: _isApple ? const Color(0x18FFFFFF) : null,
         scaffoldBackgroundColor: const Color(0xFF121212),
         primaryColor: Colors.blue,
         colorScheme: const ColorScheme.dark(
