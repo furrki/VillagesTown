@@ -27,15 +27,16 @@ class SaveEngine {
     await prefs.remove(_saveKey);
   }
 
-  static Future<void> saveGame(GameManager game) async {
-    if (!game.gameStarted || game.playerCharacter == null) return;
+  static Future<bool> saveGame(GameManager game, {bool? gameEndRecorded}) async {
+    if (!game.gameStarted || game.playerCharacter == null) return false;
 
     final data = <String, dynamic>{
       'nationalityId': game.playerNationality?.id,
       'difficulty': game.difficulty?.name,
       'victoryType': game.selectedVictoryType?.name,
       'achievedVictoryType': game.achievedVictoryType?.name,
-      'gameEndRecorded': game.gameEndRecorded,
+      'gameEndRecorded': gameEndRecorded ?? game.gameEndRecorded,
+      'campaignId': game.campaignId,
       'modifiers': game.activeModifiers.map((m) => m.name).toList(),
       'visionRangeKm': game.visionRangeKm,
       'currentTurn': game.currentTurn,
@@ -53,7 +54,7 @@ class SaveEngine {
     };
 
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_saveKey, json.encode(data));
+    return prefs.setString(_saveKey, json.encode(data));
   }
 
   static Future<bool> loadGame(GameManager game) async {
@@ -81,6 +82,7 @@ class SaveEngine {
 
     // Rebuild the map from scratch with the saved nationality
     game.setupGame(nationality);
+    game.campaignId = data['campaignId'] as String? ?? game.campaignId;
     game.difficulty = Difficulty.values.where((d) => d.name == data['difficulty']).firstOrNull ?? game.difficulty;
     game.selectedVictoryType = VictoryType.values.where((v) => v.name == data['victoryType']).firstOrNull ?? game.selectedVictoryType;
     game.achievedVictoryType = VictoryType.values.where((v) => v.name == data['achievedVictoryType']).firstOrNull ?? game.achievedVictoryType;
